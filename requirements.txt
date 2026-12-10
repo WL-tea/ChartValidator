@@ -1,0 +1,4 @@
+Pillow==13.0.0
+PyYAML==6.0.4
+tinytag==2.3.2
+tkinterdnd2==0.7.0
