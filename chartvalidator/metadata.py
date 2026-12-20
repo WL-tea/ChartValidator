@@ -104,7 +104,7 @@ def json_decimals(value):
     return value
 
 
-def parse_songlist(raw: str) -> tuple[dict, dict[str, int]]:
+def decode_songlist(raw: str) -> tuple[dict | list, dict[str, int]]:
     decoder = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=Decimal)
     repairs: dict[str, int] = {}
 
@@ -127,15 +127,26 @@ def parse_songlist(raw: str) -> tuple[dict, dict[str, int]]:
             raw, description = repair
             repairs[description] = repairs.get(description, 0) + 1
     tail = raw[end:].strip()
-    if tail not in ("", ",") or not isinstance(song, dict):
-        raise ValueError("需要一个单曲 JSON 对象")
+    if tail not in ("", ",") or not isinstance(song, (dict, list)):
+        raise ValueError("需要曲目 JSON 对象或曲目列表")
     if tail == ",":
         repairs["移除尾逗号"] = repairs.get("移除尾逗号", 0) + 1
+    return song, repairs
+
+
+def parse_songlist(raw: str) -> tuple[dict, dict[str, int]]:
+    song, repairs = decode_songlist(raw)
+    if not isinstance(song, dict):
+        raise ValueError("需要一个单曲 JSON 对象")
     if "songs" in song:
         songs = song["songs"]
         if not isinstance(songs, list) or len(songs) != 1 or not isinstance(songs[0], dict):
             raise ValueError("songs 必须恰好包含一个曲目对象")
         song = songs[0]
+    return prepare_song(song, repairs), repairs
+
+
+def prepare_song(song: dict, repairs: dict[str, int]) -> dict:
     if not any(key in song for key in ("id", "difficulties", "title_localized")):
         raise ValueError("找不到曲目字段")
     variants = song.get("difficulties")
@@ -144,10 +155,12 @@ def parse_songlist(raw: str) -> tuple[dict, dict[str, int]]:
         if isinstance(value := item.get("version"), Decimal) and value.is_finite():
             item["version"] = str(value)
             repairs["将数字版本号转为字符串"] = repairs.get("将数字版本号转为字符串", 0) + 1
-    return json_decimals(song), repairs
+    return json_decimals(song)
 
 
-def find_songlist(members: list[Member], expected_ids: set[str]) -> tuple[dict | None, list[str]]:
+def find_songlist(
+    members: list[Member], expected_ids: set[str], *, report_missing: bool = True,
+) -> tuple[dict | None, list[str]]:
     matches = []
     problems = []
     warnings = []
@@ -178,7 +191,9 @@ def find_songlist(members: list[Member], expected_ids: set[str]) -> tuple[dict |
             paths = "、".join(str(member.path) for member, _ in matches)
             raise InputError(f"找到多份内容不同的 songlist：{paths}")
         return matches[0][1], [*warnings, *problems]
-    return None, problems or ["未找到 songlist。请谱师随包提供曲目信息。"]
+    if report_missing and not problems:
+        problems.append("未找到 songlist。请谱师随包提供曲目信息。")
+    return None, problems
 
 
 def project_file(members: list[Member]) -> Project | None:

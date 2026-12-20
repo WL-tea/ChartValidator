@@ -7,6 +7,7 @@ import tempfile
 from typing import Any
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
+from .catalog import Catalog
 from .inputs import (
     InputError, Member, audio_duration, chart_files, distinct, jpeg_cover, members_of, named, nearby, verify_image,
 )
@@ -29,6 +30,8 @@ class Result:
     metadata: dict = field(default_factory=dict)
     output: Path | None = None
     sources: dict[FieldPath, str] = field(default_factory=dict)
+    candidates: list[int] = field(default_factory=list)
+    catalog_index: int | None = None
 
 
 def assign_charts(charts: list[Member], project: Project | None, song: dict | None) -> tuple[dict[int, Member], dict[int, dict]]:
@@ -287,6 +290,7 @@ def leaf_paths(value, path: FieldPath = ()):
 
 def process_song(
     source: Path, output_dir: Path, format: str, edits: dict[FieldPath, Any] | None = None,
+    *, catalog: Catalog | None = None, catalog_index: int | None = None,
 ) -> Result:
     source, output_dir = Path(source), Path(output_dir)
     messages = []
@@ -299,8 +303,19 @@ def process_song(
             charts = list(sounds)
             group = nearby(members, charts[0].path.parent)
             project = project_file(group)
-            names = {title.casefold(), project_id(project).casefold(), *(part.casefold() for part in charts[0].path.parent.parts)}
-            song, messages = find_songlist(group, names - {"", ".", "aff", "songs"})
+            parent = charts[0].path.parent
+            names = {title.casefold(), project_id(project).casefold(), *(part.casefold() for part in parent.parts)}
+            song, messages = find_songlist(group, names - {"", ".", "aff", "songs"}, report_missing=catalog is None)
+            if song is not None:
+                catalog_index = None
+            elif catalog is not None:
+                if catalog_index is None:
+                    catalog_index, candidates = catalog.match_source(title, charts, project)
+                    if catalog_index is None:
+                        messages.append("没有唯一匹配的曲目 ID。请核对曲名、作曲和 ID 后选择曲目，确认前不会写入文件。")
+                        return Result("choose", title, messages, candidates=candidates)
+                song, repairs = catalog.extract(catalog_index)
+                messages.extend(repairs)
             if song is None and not project:
                 raise InputError("缺少曲目信息，请检查 songlist 或提供 project.arcproj。")
             changes: FieldChanges = {}
@@ -352,7 +367,7 @@ def process_song(
             fields, warnings = check_song(song, levels, duration)
             messages.extend(warnings)
             if fields:
-                return Result("pending", title, messages, fields, song, sources=sources)
+                return Result("pending", title, messages, fields, song, sources=sources, catalog_index=catalog_index)
             for entry in song["difficulties"]:
                 if "rating_plus" in entry:
                     entry.setdefault("ratingPlus", entry.pop("rating_plus"))
@@ -364,7 +379,8 @@ def process_song(
                 output = write_output(output_dir, format, song, files)
             except OSError as exc:
                 raise InputError(f"无法写入输出：{exc}") from exc
-            return Result("warning" if messages else "success", title, messages, metadata=song, output=output, sources=sources)
+            return Result("warning" if messages else "success", title, messages, metadata=song, output=output,
+                          sources=sources, catalog_index=catalog_index)
     except BadZipFile as exc:
         messages.append(f"无法读取这个 ZIP：{exc}")
     except (InputError, UnicodeError, OSError, RuntimeError, ValueError) as exc:
