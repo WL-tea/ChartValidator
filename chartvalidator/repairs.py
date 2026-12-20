@@ -1,7 +1,7 @@
 import math
 import re
 
-from .metadata import DIFFICULTY_FLAGS, FieldPath, LEVELS, SONG_FLAGS, VERSION, field_name
+from .metadata import DIFFICULTY_FLAGS, FieldPath, LEVELS, SONG_FLAGS, field_name
 
 
 DEFAULT_PREVIEW_MS = 15_000
@@ -57,19 +57,10 @@ def boolean(value: object) -> bool | None:
 
 
 def version_format(value: object) -> str:
-    if type(value) is int and value >= 0:
-        return str(value)
-    if type(value) is float and math.isfinite(value) and value >= 0:
-        value = str(value)
-    if not isinstance(value, str):
-        return ""
-    value = value.strip()
-    if VERSION.fullmatch(value):
+    if isinstance(value, str):
         return value
-    prefixed = re.fullmatch(r"[vV]\s*([0-9]+(?:\.[0-9]+)*)", value)
-    if prefixed:
-        return prefixed[1]
-    # A non-version tag can be removed because the target accepts an empty version.
+    if type(value) is int or (type(value) is float and math.isfinite(value)):
+        return str(value)
     return ""
 
 

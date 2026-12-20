@@ -102,7 +102,9 @@ AFF_STATEMENT = re.compile(r"(?:[A-Za-z_]\w*)?\([^(){};]*\)(?:\[[^\[\]{};]*\])?\
 AFF_GROUP = re.compile(r"timinggroup\([^{};]*\)\s*\{")
 
 
-def aff_events(body: list[str]) -> bool:
+def aff_events(body: list[str]) -> set[str] | None:
+    """Return referenced WAV names, or None for invalid AFF event structure."""
+    sounds = set()
     depth = 0
     has_timing = False
     for line in body:
@@ -113,38 +115,45 @@ def aff_events(body: list[str]) -> bool:
         elif line in ("}", "};"):
             depth -= 1
             if depth < 0:
-                return False
+                return None
         elif AFF_STATEMENT.fullmatch(line):
             has_timing |= bool(AFF_TIMING.fullmatch(line))
+            if line.startswith("arc("):
+                args = line[4:].partition(")")[0].split(",")
+                if len(args) == 10:
+                    sound = args[8].strip()
+                    if sound.casefold().endswith(("_wav", ".wav")):
+                        sounds.add(sound[:-4] + ".wav")
         else:
-            return False
-    return has_timing and depth == 0
+            return None
+    return sounds if has_timing and depth == 0 else None
 
 
-def is_aff(member: Member) -> bool:
+def parse_aff(member: Member) -> set[str] | None:
     try:
         lines = member.read_text().splitlines()
         separator = next(index for index, line in enumerate(lines) if line.strip() == "-")
     except (UnicodeError, StopIteration):
-        return False
+        return None
     header = [line.strip() for line in lines[:separator] if line.strip()]
     if not any(re.fullmatch(r"AudioOffset\s*:\s*[+-]?\d+", line) for line in header):
-        return False
+        return None
     if any(":" not in line for line in header):
-        return False
+        return None
     body = [line.strip() for line in lines[separator + 1:] if line.strip()]
     return aff_events(body)
 
 
-def chart_files(members: list[Member]) -> list[Member]:
+def chart_files(members: list[Member]) -> dict[Member, set[str]]:
     candidates = [member for member in members if member.path.suffix.casefold() == ".aff"]
-    charts = [member for member in candidates if is_aff(member)]
+    charts = {member: sounds for member in candidates if (sounds := parse_aff(member)) is not None}
     if not charts:
         details = " 格式有问题的文件：" + "、".join(str(member.path) for member in candidates) if candidates else ""
         raise InputError("这里没有找到可识别的 Arcaea 谱面，请放入含有效 .aff 的 ZIP 或曲目文件夹。" + details)
     if len({member.path.parent for member in charts}) > 1:
         raise InputError("找到多个谱面目录，请按单首曲目分别拖入。")
-    active = [member for member in candidates if member.path.parent == charts[0].path.parent]
+    parent = next(iter(charts)).path.parent
+    active = [member for member in candidates if member.path.parent == parent]
     beyond = next((member for member in active if member.name.casefold() == "3.aff"), None)
     eternal = next((member for member in active if member.name.casefold() == "4.aff"), None)
     if beyond and eternal:

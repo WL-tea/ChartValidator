@@ -20,7 +20,6 @@ MISSING = object()
 SONGLIST_NAMES = {
     f"{stem}{suffix}" for stem in ("songlist", "slst") for suffix in ("", ".txt", ".json")
 }
-VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 JSON_MEMBER_START = re.compile(r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"[ \t\r\n]*:')
 JSON_STRING_OR_COMMENT = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*|/\*.*?\*/', re.S)
 DIFFICULTY = re.compile(r"(Past|Present|Future|Beyond|Eternal|PST|PRS|FTR|BYD|ETR)\s+(-?\d+)(\+)?", re.I)
@@ -346,10 +345,7 @@ def check_song(song: dict, levels: set[int], duration: float) -> tuple[list[Fiel
         return type(value) is bool
 
     def version(obj, prefix=(), *, optional=False):
-        check(obj, "version", text, "text", '输入版本字符串，例如 \"6.0\"，也可以留空。', prefix, optional=optional)
-        value = obj.get("version")
-        if text(value) and value and not VERSION.fullmatch(value):
-            warnings.append(f'{field_name((*prefix, "version"))} 版本号格式可疑：{value!r}。常见写法如 \"6.0\"。')
+        check(obj, "version", text, "text", "输入任意文本，也可以留空。", prefix, optional=optional)
 
     def localized(obj, prefix=(), *, optional=False):
         if optional and "title_localized" not in obj:

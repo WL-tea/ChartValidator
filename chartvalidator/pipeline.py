@@ -192,6 +192,46 @@ def extend_media(
             files[f"{level}.jpg"], files[f"{level}_256.jpg"] = cover_pair(jacket, thumbnail, messages)
 
 
+def include_hitsounds(
+    files: dict[str, Member], members: list[Member], assigned: dict[int, Member],
+    sounds: dict[Member, set[str]], messages: list[str],
+) -> None:
+    references: dict[str, list[str]] = {}
+    for level, chart in sorted(assigned.items()):
+        for name in sorted(sounds[chart]):
+            references.setdefault(name, []).append(f"{level}.aff")
+    if not references:
+        return
+
+    parent = next(iter(assigned.values())).path.parent
+    candidates: dict[str, list[Member]] = {}
+    for member in members:
+        if member.path.suffix.casefold() == ".wav":
+            candidates.setdefault(member.name.casefold(), []).append(member)
+    copied = set()
+    for name, charts in references.items():
+        label = f"{'、'.join(charts)} 引用的自定义音效 {name}"
+        if not valid_id(name) or name == ".wav":
+            messages.append(f"{label} 文件名无效，已跳过。")
+            continue
+        key = name.casefold()
+        if key in copied:
+            messages.append(f"{label} 与其他引用仅大小写不同，请检查文件名。")
+            continue
+        matches = candidates.get(key, [])
+        local = [item for item in matches if item.path.parent == parent]
+        try:
+            sound = distinct(local or matches, label)
+        except InputError as exc:
+            messages.append(f"{exc}，已跳过该音效。")
+            continue
+        if sound is None:
+            messages.append(f"缺少 {label}，请在导入前补齐，以免加载谱面时闪退。")
+            continue
+        files[name] = sound
+        copied.add(key)
+
+
 def songlist_bytes(song: dict) -> bytes:
     encoded = json.dumps(song, ensure_ascii=False, indent=4, allow_nan=False) + "\n"
     return encoded.replace("\n", "\r\n").encode("utf-8")
@@ -255,7 +295,8 @@ def process_song(
         return Result("failed", title, ["请选择文件夹或 ZIP 输出。"])
     try:
         with members_of(source) as members:
-            charts = chart_files(members)
+            sounds = chart_files(members)
+            charts = list(sounds)
             group = nearby(members, charts[0].path.parent)
             project = project_file(group)
             names = {title.casefold(), project_id(project).casefold(), *(part.casefold() for part in charts[0].path.parent.parts)}
@@ -318,6 +359,7 @@ def process_song(
             for level, member in assigned.items():
                 files[f"{level}.aff"] = member
             extend_media(files, group, song, rows, levels, messages)
+            include_hitsounds(files, members, assigned, sounds, messages)
             try:
                 output = write_output(output_dir, format, song, files)
             except OSError as exc:

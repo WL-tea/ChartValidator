@@ -29,6 +29,30 @@ STATUSES = {
 }
 
 
+def settings_path() -> Path:
+    local = os.environ.get("LOCALAPPDATA")
+    base = Path(local) if local else Path.home() / "AppData" / "Local"
+    return base / "ChartValidator" / "settings.json"
+
+
+def load_destination() -> str:
+    try:
+        settings = json.loads(settings_path().read_text(encoding="utf-8"))
+        value = settings.get("destination") if isinstance(settings, dict) else None
+        if isinstance(value, str) and Path(value).is_absolute() and Path(value).is_dir():
+            return value
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def save_destination(destination: Path):
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"destination": str(destination.absolute())}
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 @dataclass
 class Job:
     source: Path
@@ -130,9 +154,10 @@ class ChartValidatorWindow:
         self.requests = Queue()
         self.results = Queue()
         self.closing = False
-        self.destination = tk.StringVar(root)
+        self.last_destination = load_destination()
+        self.destination = tk.StringVar(root, value=self.last_destination)
         self.output_format = tk.StringVar(root, value="folder")
-        self.summary = tk.StringVar(root, value="等待添加曲目")
+        self.summary = tk.StringVar(root)
         self.detail_title = tk.StringVar(root, value="曲目详情")
         self.root.title("ChartValidator · 谱面整理")
         self.root.geometry("1050x680")
@@ -141,6 +166,7 @@ class ChartValidatorWindow:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.style()
         self.layout()
+        self.update_summary()
         Thread(target=self.worker, daemon=True).start()
         self.root.after(40, self.receive)
 
@@ -240,10 +266,21 @@ class ChartValidatorWindow:
         self.show_selection()
 
     def choose_destination(self):
-        folder = filedialog.askdirectory(parent=self.root, initialdir=self.destination.get() or str(Path.home()))
+        current = self.destination.get().strip()
+        initial = current if current and Path(current).is_dir() else str(Path.home())
+        folder = filedialog.askdirectory(parent=self.root, initialdir=initial, mustexist=True, title="请选择输出目录")
         if folder:
             self.destination.set(folder)
             self.start_waiting()
+
+    def remember_destination(self, destination: Path):
+        if self.last_destination and destination == Path(self.last_destination):
+            return
+        self.last_destination = str(destination.absolute())
+        try:
+            save_destination(destination)
+        except OSError:
+            messagebox.showwarning("无法保存设置", "本次仍可整理，下次启动时请重新选择输出目录。", parent=self.root)
 
     def choose_files(self):
         self.add_inputs(filedialog.askopenfilenames(parent=self.root, filetypes=[("ZIP", "*.zip"), ("所有文件", "*.*")]))
@@ -283,6 +320,14 @@ class ChartValidatorWindow:
         if not value or self.closing:
             return
         destination = Path(value).expanduser()
+        if destination.is_dir():
+            self.remember_destination(destination)
+            self.update_summary()
+        elif self.last_destination and destination == Path(self.last_destination):
+            self.destination.set("")
+            self.update_summary()
+            self.choose_destination()
+            return
         for row, job in self.jobs.items():
             if job.status == "queued":
                 job.destination = destination
@@ -318,6 +363,8 @@ class ChartValidatorWindow:
             job = self.jobs[row]
             job.result = result
             job.status = result.status
+            if result.output and job.destination == Path(self.destination.get().strip()):
+                self.remember_destination(job.destination)
             self.tree.item(row, values=(result.title, STATUSES[result.status]), tags=(result.status,))
             self.update_summary()
             if row in self.tree.selection():
@@ -335,7 +382,7 @@ class ChartValidatorWindow:
         for job in self.jobs.values():
             counts[job.status] = counts.get(job.status, 0) + 1
         if not counts:
-            text = "等待添加曲目"
+            text = "等待添加曲目" if self.destination.get().strip() else "请选择输出目录，再添加曲目。"
         else:
             text = "  ·  ".join(f"{STATUSES[status]} {counts[status]}" for status in STATUSES if status in counts)
             if "queued" in counts:

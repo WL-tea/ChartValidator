@@ -4,10 +4,22 @@ import tempfile
 import unittest
 
 from chartvalidator.inputs import members_of
-from chartvalidator.metadata import find_songlist
+from chartvalidator.metadata import check_song, find_songlist
+from chartvalidator.repairs import coerce_fields
 
 
 class SonglistRepairTests(unittest.TestCase):
+    def test_version_accepts_arbitrary_strings_without_changes_or_warnings(self):
+        for value in ("", "  自制版  ", "v6.0", "Demo / 春"):
+            with self.subTest(value=value):
+                song = {"version": value, "difficulties": [{"ratingClass": 2, "version": value}]}
+                changes = {}
+                coerce_fields(song, changes)
+                self.assertEqual(changes, {})
+                fields, warnings = check_song(song, {2}, 10000)
+                self.assertFalse(any(f.path[-1] == "version" for f in fields))
+                self.assertEqual(warnings, [])
+
     def read_candidate(self, raw: str | bytes | None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
