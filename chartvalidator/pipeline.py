@@ -305,7 +305,7 @@ def process_song(
             project = project_file(group)
             parent = charts[0].path.parent
             names = {title.casefold(), project_id(project).casefold(), *(part.casefold() for part in parent.parts)}
-            song, messages = find_songlist(group, names - {"", ".", "aff", "songs"}, report_missing=catalog is None)
+            song, messages = find_songlist(group, names - {"", ".", "aff", "songs"}, report_missing=False)
             if song is not None:
                 catalog_index = None
             elif catalog is not None:
@@ -317,7 +317,11 @@ def process_song(
                 song, repairs = catalog.extract(catalog_index)
                 messages.extend(repairs)
             if song is None and not project:
-                raise InputError("缺少曲目信息，请检查 songlist 或提供 project.arcproj。")
+                if not messages:
+                    messages.append("缺少曲目信息，未找到 songlist 或可用的 project.arcproj。")
+                return Result("failed", title, messages)
+            if song is None and not messages:
+                messages.append("未找到 songlist。请谱师随包提供曲目信息。")
             changes: FieldChanges = {}
             if song is not None:
                 coerce_fields(song, changes)
@@ -325,7 +329,7 @@ def process_song(
             inferred = project_song(project, rows)
             if song is None:
                 if not any(rows.values()):
-                    raise InputError("缺少曲目信息，project.arcproj 中没有匹配实际谱面的条目。")
+                    raise InputError("project.arcproj 中没有匹配实际谱面的条目。")
                 song = inferred
                 sources = {path: "规范化" if path[0] in ("set", "purchase") else "工程" for path in leaf_paths(song)}
                 messages.append("已从 project.arcproj 预填能确定的曲目信息。")

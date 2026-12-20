@@ -6,6 +6,7 @@ import unicodedata
 
 from .inputs import InputError, Member
 from .metadata import Project, decode_songlist, match_project, prepare_song, project_id
+from .songlist_syntax import decode_text, structure_error
 
 
 def normalized(text: str) -> str:
@@ -35,13 +36,13 @@ class Catalog:
 
     @classmethod
     def from_bytes(cls, name: str, data: bytes) -> "Catalog":
-        utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
-        document, repairs = decode_songlist(data.decode("utf-16" if utf16 else "utf-8-sig"))
+        raw, utf16 = decode_text(data)
+        document, repairs = decode_songlist(raw)
         if utf16:
             repairs["转换 UTF-16 编码"] = 1
         songs = document.get("songs", [document]) if isinstance(document, dict) else document
         if not isinstance(songs, list) or not songs:
-            raise InputError("曲包 songlist 中没有可用的曲目列表。")
+            raise structure_error(raw, "曲包 songlist 中没有可用的曲目列表。", "songs")
         for index, song in enumerate(songs, 1):
             if not isinstance(song, dict) or not any(k in song for k in ("id", "title_localized", "difficulties")):
                 raise InputError(f"曲包 songlist 的第 {index} 项没有可识别的曲目信息。")

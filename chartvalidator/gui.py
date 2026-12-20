@@ -382,7 +382,7 @@ class ChartValidatorWindow:
             except (OSError, ValueError) as exc:
                 self.catalog = None
                 self.catalog_label.set("加载失败，请重新选择曲包 songlist")
-                messagebox.showerror("无法读取曲包 songlist", str(exc), parent=self.root)
+                messagebox.showerror("无法读取曲包 songlist", f"{Path(path).name}\n{exc}", parent=self.root)
             else:
                 self.catalog = catalog
                 self.catalog_label.set(f"{len(catalog.songs)} 首  ·  {catalog.name}  ·  单曲自带信息优先")

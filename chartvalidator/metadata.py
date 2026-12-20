@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from .inputs import InputError, Member, named
+from .songlist_syntax import TOKENS, at_line, decode_text, duplicate_position, repair_difficulties, structure_error, syntax_error
 
 
 PathPart = str | int
@@ -60,17 +61,17 @@ def field_name(path: FieldPath) -> str:
     return "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in path).lstrip(".")
 
 
+class DuplicateKey(ValueError):
+    pass
+
+
 def unique_object(pairs: list[tuple[str, Any]]) -> dict:
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"重复的 JSON 键 {key}")
+            raise DuplicateKey(key)
         result[key] = value
     return result
-
-
-def reject_constant(value: str) -> None:
-    raise ValueError(f"无效的 JSON 数值 {value}")
 
 
 def repair_json_delimiter(raw: str, error: json.JSONDecodeError) -> tuple[str, str] | None:
@@ -105,6 +106,10 @@ def json_decimals(value):
 
 
 def decode_songlist(raw: str) -> tuple[dict | list, dict[str, int]]:
+    def reject_constant(value: str) -> None:
+        pos = next((m.start() for m in TOKENS.finditer(raw) if m[0].startswith(value)), 0)
+        raise at_line(raw, pos, f"无效的 JSON 数值 {value}。")
+
     decoder = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=Decimal)
     repairs: dict[str, int] = {}
 
@@ -115,20 +120,35 @@ def decode_songlist(raw: str) -> tuple[dict | list, dict[str, int]]:
         repairs["移除 JSON 注释"] = repairs.get("移除 JSON 注释", 0) + 1
         return re.sub(r"[^\r\n]", " ", chunk)
 
-    raw = JSON_STRING_OR_COMMENT.sub(remove_comment, raw).lstrip()
+    raw = JSON_STRING_OR_COMMENT.sub(remove_comment, raw)
+    start = len(raw) - len(raw.lstrip())
+    checked_difficulties = False
+    delimiter_repairs = 0
     while True:
         try:
-            song, end = decoder.raw_decode(raw)
+            song, end = decoder.raw_decode(raw, start)
             break
+        except DuplicateKey as exc:
+            key = exc.args[0]
+            raise at_line(raw, duplicate_position(raw, key), f"重复的 JSON 键 {key}。") from exc
         except json.JSONDecodeError as exc:
+            if not checked_difficulties:
+                checked_difficulties = True
+                fixed = repair_difficulties(raw, repairs)
+                if fixed != raw:
+                    raw = fixed
+                    continue
             repair = repair_json_delimiter(raw, exc)
-            if repair is None or sum(repairs.values()) >= 32:
-                raise
+            if repair is None or delimiter_repairs >= 32:
+                raise syntax_error(raw, exc) from exc
             raw, description = repair
             repairs[description] = repairs.get(description, 0) + 1
+            delimiter_repairs += 1
     tail = raw[end:].strip()
-    if tail not in ("", ",") or not isinstance(song, (dict, list)):
-        raise ValueError("需要曲目 JSON 对象或曲目列表")
+    if tail not in ("", ","):
+        raise at_line(raw, raw.index(tail, end), "曲目信息结束后还有多余内容。")
+    if not isinstance(song, (dict, list)):
+        raise at_line(raw, start, "需要曲目 JSON 对象或曲目列表。")
     if tail == ",":
         repairs["移除尾逗号"] = repairs.get("移除尾逗号", 0) + 1
     return song, repairs
@@ -137,18 +157,18 @@ def decode_songlist(raw: str) -> tuple[dict | list, dict[str, int]]:
 def parse_songlist(raw: str) -> tuple[dict, dict[str, int]]:
     song, repairs = decode_songlist(raw)
     if not isinstance(song, dict):
-        raise ValueError("需要一个单曲 JSON 对象")
+        raise structure_error(raw, "需要一个单曲 JSON 对象。")
     if "songs" in song:
         songs = song["songs"]
         if not isinstance(songs, list) or len(songs) != 1 or not isinstance(songs[0], dict):
-            raise ValueError("songs 必须恰好包含一个曲目对象")
+            raise structure_error(raw, "songs 必须恰好包含一个曲目对象。多首曲目请使用「选择曲包 songlist」。", "songs")
         song = songs[0]
+    if not any(key in song for key in ("id", "difficulties", "title_localized")):
+        raise structure_error(raw, "找不到曲目字段，请检查 id、difficulties 或 title_localized。", "songs")
     return prepare_song(song, repairs), repairs
 
 
 def prepare_song(song: dict, repairs: dict[str, int]) -> dict:
-    if not any(key in song for key in ("id", "difficulties", "title_localized")):
-        raise ValueError("找不到曲目字段")
     variants = song.get("difficulties")
     records = [song, *(item for item in variants if isinstance(item, dict))] if isinstance(variants, list) else [song]
     for item in records:
@@ -171,8 +191,8 @@ def find_songlist(
         try:
             with member.open() as stream:
                 data = stream.read()
-            utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
-            song, repairs = parse_songlist(data.decode("utf-16" if utf16 else "utf-8-sig"))
+            raw, utf16 = decode_text(data)
+            song, repairs = parse_songlist(raw)
             if utf16:
                 repairs["转换 UTF-16 编码"] = 1
         except (UnicodeError, ValueError) as exc:
@@ -297,7 +317,8 @@ def difficulty_metadata(song: dict, levels: set[int], rows: dict[int, dict]) -> 
             item = {"ratingClass": level}
             entries.append(item)
         if level not in levels:
-            item.setdefault("rating", 0)
+            if item.get("rating") is None:
+                item["rating"] = 0
             item.setdefault("chartDesigner", "")
             item.setdefault("jacketDesigner", "")
             continue
@@ -395,7 +416,7 @@ def check_song(song: dict, levels: set[int], duration: float) -> tuple[list[Fiel
     backgrounds(song)
     check(song, "purchase", text, "text", "输入购买项 ID，可以留空。")
     check(song, "bpm_base", positive, "number", "输入大于零的基准 BPM。")
-    check(song, "side", lambda x: integer(x) and x in range(4), "int", "输入分侧编号 0、1、2 或 3。")
+    check(song, "side", lambda x: integer(x) and x in range(5), "int", "输入分侧编号 0、1、2、3 或 4。")
     check(song, "date", timestamp, "int", "输入非负 Unix 时间戳，单位为秒。")
     check(song, "idx", integer, "int", "输入整数。", optional=True)
     check(song, "source_copyright", text, "text", "输入来源版权说明。", optional=True)
@@ -436,6 +457,9 @@ def check_song(song: dict, levels: set[int], duration: float) -> tuple[list[Fiel
         if integer(level) and not active and integer(entry.get("rating")) and entry["rating"] > 0:
             warnings.append(f"{field_name(path)} 声明了等级，但没有对应的 {level}.aff，已改为占位等级 0。")
             entry["rating"] = 0
+            for key in ("ratingPlus", "rating_plus"):
+                if key in entry:
+                    entry[key] = False
         for key in ("chartDesigner", "jacketDesigner"):
             check(entry, key, text, "text", "输入署名，可以留空。", path)
         for key in DIFFICULTY_FLAGS + ("rating_plus",):
