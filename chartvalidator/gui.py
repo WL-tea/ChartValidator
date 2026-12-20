@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -64,6 +64,7 @@ class Job:
     edits: dict = field(default_factory=dict)
     catalog: Catalog | None = None
     catalog_index: int | None = None
+    default_taps: bool = False
 
 
 def form_value(field: Field, text: str):
@@ -251,6 +252,7 @@ class ChartValidatorWindow:
         self.output_format = tk.StringVar(root, value="folder")
         self.catalog: Catalog | None = None
         self.use_catalog = tk.BooleanVar(root, value=False)
+        self.default_taps = tk.BooleanVar(root, value=False)
         self.catalog_label = tk.StringVar(root, value="仅在单曲缺少可用 songlist 时补充")
         self.summary = tk.StringVar(root)
         self.detail_title = tk.StringVar(root, value="曲目详情")
@@ -313,6 +315,12 @@ class ChartValidatorWindow:
         ttk.Button(pack, text="选择曲包 songlist", command=self.choose_catalog).pack(side="right")
         ttk.Label(pack, textvariable=self.catalog_label, style="PaperMuted.TLabel", width=1).pack(
             side="left", fill="x", expand=True, padx=12)
+        compatibility = ttk.Frame(settings, style="Paper.TFrame")
+        compatibility.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(7, 0))
+        ttk.Checkbutton(compatibility, text="特殊音效天键转普通天键", variable=self.default_taps,
+                        style="Paper.TCheckbutton").pack(side="left")
+        ttk.Label(compatibility, text="加载谱面闪退时可尝试。仅移除天键的自定义 WAV 音效。",
+                  style="PaperMuted.TLabel").pack(side="left", padx=12)
 
         drop = tk.Frame(page, bg="#DBF1EE", highlightbackground="#A3CDC7", highlightthickness=1, padx=15, pady=13)
         drop.pack(fill="x", pady=(0, 12))
@@ -425,7 +433,8 @@ class ChartValidatorWindow:
         first = None
         for item in inputs:
             row = str(len(self.jobs))
-            job = Job(Path(item), catalog=self.catalog if self.use_catalog.get() else None)
+            job = Job(Path(item), catalog=self.catalog if self.use_catalog.get() else None,
+                      default_taps=self.default_taps.get())
             self.jobs[row] = job
             self.tree.insert("", "end", iid=row, values=(job.source.name, STATUSES[job.status]))
             if first is None:
@@ -463,7 +472,7 @@ class ChartValidatorWindow:
         job = self.jobs[row]
         job.status = "busy"
         self.tree.set(row, "status", STATUSES[job.status])
-        self.requests.put((row, job.source, job.destination, job.format, job.edits.copy(), job.catalog, job.catalog_index))
+        self.requests.put((row, replace(job, edits=job.edits.copy(), result=None)))
         self.update_summary()
         self.show_selection()
 
@@ -472,11 +481,12 @@ class ChartValidatorWindow:
             request = self.requests.get()
             if request is None:
                 return
-            row, source, destination, format, edits, catalog, index = request
+            row, job = request
             try:
-                result = process_song(source, destination, format, edits, catalog=catalog, catalog_index=index)
+                result = process_song(job.source, job.destination, job.format, job.edits, catalog=job.catalog,
+                                      catalog_index=job.catalog_index, default_taps=job.default_taps)
             except Exception as exc:
-                result = Result("failed", source.name, [f"无法整理这首曲目：{exc}"])
+                result = Result("failed", job.source.name, [f"无法整理这首曲目：{exc}"])
             self.results.put((row, result))
 
     def receive(self):
@@ -538,6 +548,10 @@ class ChartValidatorWindow:
                 texts.append("已使用单曲自带的 songlist。")
             if result.output:
                 texts.append(f"输出  {result.output}")
+                for level, count in sorted(result.converted_taps.items()):
+                    texts.append(f"{level}.aff  已将 {count} 个特殊音效天键转为普通天键。")
+                if job.default_taps and not result.converted_taps:
+                    texts.append("未发现使用自定义 WAV 音效的天键，谱面保持原样。")
             if result.metadata:
                 labels = {"id": "曲目 ID", "artist": "作曲", "bpm": "BPM", "version": "版本"}
                 texts.extend(

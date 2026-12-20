@@ -1,4 +1,4 @@
-ChartValidator v1.0.0 third-party notices
+ChartValidator third-party notices
 
 The following notices apply to the third-party components in the Windows distribution.
 

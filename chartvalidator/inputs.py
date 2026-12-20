@@ -100,6 +100,17 @@ def named(members: list[Member], filenames: list[str], label: str) -> Member | N
 AFF_TIMING = re.compile(r"timing\(\s*-?\d+\s*,\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*,\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\)\s*;")
 AFF_STATEMENT = re.compile(r"(?:[A-Za-z_]\w*)?\([^(){};]*\)(?:\[[^\[\]{};]*\])?\s*;")
 AFF_GROUP = re.compile(r"timinggroup\([^{};]*\)\s*\{")
+AFF_TAP = re.compile(r"\barctap\(\s*-?\d+\s*\)")
+
+
+def wav_effect(line: str) -> str | None:
+    if line.startswith("arc("):
+        args = line[4:].partition(")")[0].split(",")
+        if len(args) == 10:
+            sound = args[8].strip()
+            if sound.casefold().endswith(("_wav", ".wav")):
+                return sound
+    return None
 
 
 def aff_events(body: list[str]) -> set[str] | None:
@@ -118,12 +129,8 @@ def aff_events(body: list[str]) -> set[str] | None:
                 return None
         elif AFF_STATEMENT.fullmatch(line):
             has_timing |= bool(AFF_TIMING.fullmatch(line))
-            if line.startswith("arc("):
-                args = line[4:].partition(")")[0].split(",")
-                if len(args) == 10:
-                    sound = args[8].strip()
-                    if sound.casefold().endswith(("_wav", ".wav")):
-                        sounds.add(sound[:-4] + ".wav")
+            if sound := wav_effect(line):
+                sounds.add(sound[:-4] + ".wav")
         else:
             return None
     return sounds if has_timing and depth == 0 else None
@@ -142,6 +149,32 @@ def parse_aff(member: Member) -> set[str] | None:
         return None
     body = [line.strip() for line in lines[separator + 1:] if line.strip()]
     return aff_events(body)
+
+
+def default_tap_sounds(member: Member) -> tuple[Member, set[str], int]:
+    """Rewrite only the sound field of validated arcs with taps, retaining BOM and line endings."""
+    with member.open() as stream:
+        lines = stream.read().decode("utf-8").splitlines(keepends=True)
+    remaining = set()
+    converted = 0
+    start = next(i for i, line in enumerate(lines) if line.strip() == "-") + 1
+    for i in range(start, len(lines)):
+        line = lines[i]
+        sound = wav_effect(line.lstrip())
+        if not sound:
+            continue
+        taps = AFF_TAP.findall(line.partition(")")[2])
+        if not taps:
+            remaining.add(sound[:-4] + ".wav")
+            continue
+        fields = line.split(",", 9)
+        fields[8] = fields[8].replace(sound, "none")
+        lines[i] = ",".join(fields)
+        converted += len(taps)
+    if not converted:
+        return member, remaining, 0
+    data = "".join(lines).encode("utf-8")
+    return Member(member.path, lambda: BytesIO(data)), remaining, converted
 
 
 def chart_files(members: list[Member]) -> dict[Member, set[str]]:

@@ -9,7 +9,8 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from .catalog import Catalog
 from .inputs import (
-    InputError, Member, audio_duration, chart_files, distinct, jpeg_cover, members_of, named, nearby, verify_image,
+    InputError, Member, audio_duration, chart_files, default_tap_sounds, distinct, jpeg_cover, members_of,
+    named, nearby, verify_image,
 )
 from .metadata import (
     Field, FieldPath, Project, apply_edits, check_song, difficulty_metadata, find_songlist, match_project,
@@ -32,6 +33,7 @@ class Result:
     sources: dict[FieldPath, str] = field(default_factory=dict)
     candidates: list[int] = field(default_factory=list)
     catalog_index: int | None = None
+    converted_taps: dict[int, int] = field(default_factory=dict)
 
 
 def assign_charts(charts: list[Member], project: Project | None, song: dict | None) -> tuple[dict[int, Member], dict[int, dict]]:
@@ -290,7 +292,7 @@ def leaf_paths(value, path: FieldPath = ()):
 
 def process_song(
     source: Path, output_dir: Path, format: str, edits: dict[FieldPath, Any] | None = None,
-    *, catalog: Catalog | None = None, catalog_index: int | None = None,
+    *, catalog: Catalog | None = None, catalog_index: int | None = None, default_taps: bool = False,
 ) -> Result:
     source, output_dir = Path(source), Path(output_dir)
     messages = []
@@ -375,8 +377,14 @@ def process_song(
             for entry in song["difficulties"]:
                 if "rating_plus" in entry:
                     entry.setdefault("ratingPlus", entry.pop("rating_plus"))
+            converted_taps = {}
             for level, member in assigned.items():
-                files[f"{level}.aff"] = member
+                chart = member
+                if default_taps and sounds[member]:
+                    chart, sounds[member], count = default_tap_sounds(member)
+                    if count:
+                        converted_taps[level] = count
+                files[f"{level}.aff"] = chart
             extend_media(files, group, song, rows, levels, messages)
             include_hitsounds(files, members, assigned, sounds, messages)
             try:
@@ -384,7 +392,7 @@ def process_song(
             except OSError as exc:
                 raise InputError(f"无法写入输出：{exc}") from exc
             return Result("warning" if messages else "success", title, messages, metadata=song, output=output,
-                          sources=sources, catalog_index=catalog_index)
+                          sources=sources, catalog_index=catalog_index, converted_taps=converted_taps)
     except BadZipFile as exc:
         messages.append(f"无法读取这个 ZIP：{exc}")
     except (InputError, UnicodeError, OSError, RuntimeError, ValueError) as exc:
